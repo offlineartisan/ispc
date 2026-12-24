@@ -1,0 +1,37 @@
+load("@rattle//bazel:rules.bzl", "rattle_exports", "rattle_join", "rattle_library", "rattle_test")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+rattle_library(
+    name = "ispc_math_opt",
+    deps = [
+        "@rattle_dsp_proofs//dsp_core",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "ispc_math_opt_test",
+    size = "small",
+    crate = ":ispc_math_opt",
+)
+
+rattle_exports(
+    name = "exports",
+    crate = ":ispc_math_opt",
+)
+
+cc_binary(
+    name = "image",
+    linkshared = True,
+    linkopts = ["-fuse-ld=bfd"],
+    tags = ["manual"],
+    deps = [":exports"],
+)
+
+rattle_join(
+    name = "libispc_rattle.so",
+    crate = ":ispc_math_opt",
+    image = ":image",
+    o3 = True,
+    whole_program = True,
+)

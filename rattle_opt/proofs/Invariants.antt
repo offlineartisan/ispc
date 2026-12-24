@@ -1,0 +1,17 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌-◌, ◌≤◌
+from Rattle.ispc_math_opt.crate.given use ispc_exp_f32-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub ispc_exp_f32 {𝓁} : ispc_exp_f32-given {𝓁, _}
+ispc_exp_f32 = record {
+  loop-i16 = λ now. (now.i16 ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i16-measure = λ now. now.n - now.i16;
+  loop-i8 = λ now. (now.i8 ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i8-measure = λ now. now.n - now.i8;
+  loop-it = λ now. (now.it ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-it-measure = λ now. now.n - now.it;
+}

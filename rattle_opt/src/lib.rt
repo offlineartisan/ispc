@@ -1,0 +1,133 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Verified AVX2+FMA SIMD math kernel (`exp`) for ISPC,
+//! built directly on `@rattle_dsp_proofs//dsp_core` proved building blocks.
+
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+
+// Binary32 exp constants (Horner degree-5 on [-ln(2)/2, ln(2)/2]).
+const INV_LN2: f32 = 1.4426950408889634f32;
+const NEG_LN2_HI: f32 = -0.693145751953125f32;
+const NEG_LN2_LO: f32 = -1.428606765330187e-6f32;
+const EXP_C0: f32 = 0.5f32;
+const EXP_C1: f32 = 0.1666666716337204f32;
+const EXP_C2: f32 = 0.041666485369205475f32;
+const EXP_C3: f32 = 0.008333360776305199f32;
+const EXP_C4: f32 = 0.0013930435525253415f32;
+const EXP_C5: f32 = 0.00019852761761285365f32;
+
+const MAGIC_F32: f32 = 12582912.0f32;
+const MAGIC_I32: i32 = 0x4b40_0000_i32;
+
+/// Scalar binary32 `exp(x)` reusing `dsp_core::cw_reduce_fma32`, `dsp_core::exp_horner5_fma32`, and `dsp_core::pow2i_f32`.
+#[inline(always)]
+pub fn ispc_exp_scalar(x: f32) -> f32 {
+    if x < -87.3f32 {
+        return 0.0f32;
+    }
+    if x > 88.7f32 {
+        return f32::INFINITY;
+    }
+    let q = dsp_core::mul32(x, INV_LN2).round_ties_even();
+    let r = dsp_core::cw_reduce_fma32(x, q, NEG_LN2_HI, NEG_LN2_LO);
+    let p = dsp_core::exp_horner5_fma32(r, EXP_C0, EXP_C1, EXP_C2, EXP_C3, EXP_C4, EXP_C5);
+    let qi = Simd::<f32, 1>::splat(q).cast::<i32>().to_array()[0];
+    let e1 = qi >> 1;
+    let e2 = qi.wrapping_sub(e1);
+    dsp_core::mul32(dsp_core::mul32(p, dsp_core::pow2i_f32(e1)), dsp_core::pow2i_f32(e2))
+}
+
+/// 8-wide AVX2+FMA `exp(x)` reusing `dsp_core` SIMD building blocks.
+#[inline(always)]
+pub fn ispc_exp_f32x8(x: f32x8) -> f32x8 {
+    let lo = f32x8::splat(-87.3f32);
+    let hi = f32x8::splat(88.7f32);
+    let xc = x.simd_max(lo).simd_min(hi);
+    let q_magic = xc.mul_add(f32x8::splat(INV_LN2), f32x8::splat(MAGIC_F32));
+    let q = q_magic - f32x8::splat(MAGIC_F32);
+    let qi = dsp_core::f32x8_to_i32x8(q_magic) - i32x8::splat(MAGIC_I32);
+    let r = dsp_core::cw_reduce_fma_f32x8(
+        xc,
+        q,
+        f32x8::splat(NEG_LN2_HI),
+        f32x8::splat(NEG_LN2_LO),
+    );
+    let p = dsp_core::exp_horner5_fma_f32x8(
+        r,
+        f32x8::splat(EXP_C0),
+        f32x8::splat(EXP_C1),
+        f32x8::splat(EXP_C2),
+        f32x8::splat(EXP_C3),
+        f32x8::splat(EXP_C4),
+        f32x8::splat(EXP_C5),
+    );
+    let e1 = qi >> i32x8::splat(1);
+    let e2 = qi - e1;
+    let y = (p * dsp_core::pow2i_f32x8(e1)) * dsp_core::pow2i_f32x8(e2);
+    let under = x.simd_lt(lo);
+    let over = x.simd_gt(hi);
+    let y0 = under.select(f32x8::splat(0.0f32), y);
+    over.select(f32x8::splat(f32::INFINITY), y0)
+}
+
+/// Slice-level AVX2+FMA `exp` for ISPC (`extern "C"` bridge).
+#[unsafe(no_mangle)]
+pub extern "C" fn ispc_exp_f32(inp: &[f32], out: &mut [f32])
+    requires { length inp.now ≡ length out.old }
+    ensures { length out.new ≡ length out.old }
+{
+    let n = inp.len();
+    let mut i16: usize = 0;
+    while i16 + 16 <= n {
+        let v0 = f32x8::from_slice(&inp[i16..i16 + 8]);
+        let v1 = f32x8::from_slice(&inp[i16 + 8..i16 + 16]);
+        let y0 = ispc_exp_f32x8(v0);
+        let y1 = ispc_exp_f32x8(v1);
+        y0.copy_to_slice(&mut out[i16..i16 + 8]);
+        y1.copy_to_slice(&mut out[i16 + 8..i16 + 16]);
+        i16 += 16;
+    }
+    let mut i8: usize = i16;
+    while i8 + 8 <= n {
+        let v = f32x8::from_slice(&inp[i8..i8 + 8]);
+        let y = ispc_exp_f32x8(v);
+        y.copy_to_slice(&mut out[i8..i8 + 8]);
+        i8 += 8;
+    }
+    let mut it: usize = i8;
+    while it < n {
+        out[it] = ispc_exp_scalar(inp[it]);
+        it += 1;
+    }
+}
+
+#[test]
+fn test_ispc_math_opt_smoke()
+    panics_only_if { ⊤ }
+{
+    let xs: [f32; 20] = [
+        0.0, 1.0, -1.0, 2.0, -2.0, 0.5, -0.5, 10.0,
+        -10.0, 0.25, -0.25, 3.0, -3.0, 0.0, 1.0, -1.0,
+        0.5, -0.5, 2.0, 0.25,
+    ];
+    let mut ys = [0.0f32; 20];
+    ispc_exp_f32(&xs, &mut ys);
+    assert!(dsp_core::sub32(ys[0], 1.0).abs() < 1e-6);
+    assert!(dsp_core::sub32(ys[1], 2.7182817).abs() < 1e-5);
+    assert!(dsp_core::sub32(ys[2], 0.36787945).abs() < 1e-5);
+    assert!(dsp_core::sub32(ys[3], 7.389056).abs() < 1e-4);
+    assert!(dsp_core::sub32(ys[4], 0.13533528).abs() < 1e-5);
+    assert!(dsp_core::sub32(ys[5], 1.6487212).abs() < 1e-5);
+    assert!(dsp_core::sub32(ys[6], 0.60653067).abs() < 1e-5);
+    assert!(dsp_core::sub32(ys[9], 1.2840254).abs() < 1e-5);
+    assert!(dsp_core::sub32(ys[16], 1.6487212).abs() < 1e-5);
+    assert!(dsp_core::sub32(ys[19], 1.2840254).abs() < 1e-5);
+
+    // Also exercise the 8-wide cleanup + scalar tail path.
+    let mut ys10 = [0.0f32; 10];
+    ispc_exp_f32(&xs[..10], &mut ys10);
+    assert!(dsp_core::sub32(ys10[0], 1.0).abs() < 1e-6);
+    assert!(dsp_core::sub32(ys10[9], 1.2840254).abs() < 1e-5);
+}
