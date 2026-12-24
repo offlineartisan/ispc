@@ -31,3 +31,33 @@ g++ -O3 -march=native -std=c++17 bench/bench.cpp -ldl -o /tmp/bench_ispc
 | --- | ---: | ---: | ---: |
 | C++ `std::exp` (`-O3 -march=native`) | 2.116 | 472.57 | 1.00x |
 | Rattle `ispc_exp_f32` (AVX2+FMA) | 0.320 | 3123.74 | **6.61x** |
+
+## C++ AVX2+FMA Backport
+
+`backport/ispc_exp_backport.hpp` provides a self-contained C++17 AVX2+FMA (`<immintrin.h>`) backport of the 2x-unrolled `ispc_exp_f32` kernel (Cody-Waite range reduction + degree-5 Horner polynomial + split-exponent `pow2i`).
+
+> **Note:** Rattle formal proofs cover only the Rattle kernels in `rattle_opt/src/lib.rt`, not this C++ backport.
+
+### Reproduce
+
+From `rattle_opt/`:
+
+```bash
+g++ -O3 -march=native -std=c++17 backport/test_backport.cpp -o /tmp/test_ispc_backport
+/tmp/test_ispc_backport
+```
+
+### Accuracy (vs `std::expf` on `[-80.0, 80.0]`, `N = 65536`)
+
+| Metric | Value |
+| --- | --- |
+| Max ULP error | `1` ULP |
+| Max relative error | `1.182636e-07` |
+| Max absolute error | `4.951760e+27` (at large `exp(x)` near `x = 80`) |
+
+### Throughput & Speedup
+
+| Implementation | Median (ns/elem) | Throughput (M elem/s) | Speedup |
+| --- | ---: | ---: | ---: |
+| C++ `std::expf` (`-O3 -march=native`) | 2.133 | 468.91 | 1.00x |
+| C++ AVX2+FMA backport (2x unrolled) | 0.274 | 3648.19 | **7.78x** |
