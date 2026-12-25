@@ -1,8 +1,8 @@
 #pragma once
 
 // Self-contained C++17 AVX2+FMA backport of the 2x-unrolled `ispc_exp_f32`
-// kernel (Cody-Waite range reduction + degree-5 Horner polynomial +
-// split-exponent `pow2i`).
+// and fused `ispc_softmax_f32` kernels (Cody-Waite range reduction +
+// degree-5 Horner polynomial + split-exponent `pow2i`).
 //
 // NOTE: Rattle formal proofs cover ONLY `rattle_opt/src/lib.rt`, not this
 // C++ backport.
@@ -116,6 +116,24 @@ inline __m256 ispc_exp_f32x8(__m256 x) noexcept {
     return _mm256_blendv_ps(res, x, _mm256_cmp_ps(x, x, _CMP_UNORD_Q));
 }
 
+inline float hmax_f32x8(__m256 v) noexcept {
+    __m128 hi = _mm256_extractf128_ps(v, 1);
+    __m128 lo = _mm256_castps256_ps128(v);
+    __m128 m4 = _mm_max_ps(lo, hi);
+    __m128 m2 = _mm_max_ps(m4, _mm_movehl_ps(m4, m4));
+    __m128 m1 = _mm_max_ss(m2, _mm_shuffle_ps(m2, m2, 0x55));
+    return _mm_cvtss_f32(m1);
+}
+
+inline float hsum_f32x8(__m256 v) noexcept {
+    __m128 hi = _mm256_extractf128_ps(v, 1);
+    __m128 lo = _mm256_castps256_ps128(v);
+    __m128 s4 = _mm_add_ps(lo, hi);
+    __m128 s2 = _mm_add_ps(s4, _mm_movehl_ps(s4, s4));
+    __m128 s1 = _mm_add_ss(s2, _mm_shuffle_ps(s2, s2, 0x55));
+    return _mm_cvtss_f32(s1);
+}
+
 #endif  // defined(__AVX2__) && defined(__FMA__)
 
 }  // namespace detail
@@ -141,6 +159,93 @@ inline void ispc_exp_f32(const float* __restrict__ inp,
 #endif
     for (; i < n; ++i) {
         out[i] = detail::ispc_exp_scalar(inp[i]);
+    }
+}
+
+// Fused AVX2+FMA Softmax backport.
+// NOTE: Rattle formal proofs cover ONLY `rattle_opt/src/lib.rt`, not this C++ backport.
+inline void ispc_softmax_f32(const float* __restrict__ inp,
+                             float* __restrict__ out,
+                             size_t n) noexcept {
+    if (n == 0) {
+        return;
+    }
+
+    // Pass 1: find max(inp)
+    float max_val = inp[0];
+    size_t i = 0;
+#if defined(__AVX2__) && defined(__FMA__)
+    __m256 m0 = _mm256_set1_ps(max_val);
+    __m256 m1 = m0;
+    for (; i + 16 <= n; i += 16) {
+        __m256 v0 = _mm256_loadu_ps(inp + i);
+        __m256 v1 = _mm256_loadu_ps(inp + i + 8);
+        m0 = _mm256_max_ps(m0, v0);
+        m1 = _mm256_max_ps(m1, v1);
+    }
+    __m256 m = _mm256_max_ps(m0, m1);
+    for (; i + 8 <= n; i += 8) {
+        __m256 v = _mm256_loadu_ps(inp + i);
+        m = _mm256_max_ps(m, v);
+    }
+    max_val = detail::hmax_f32x8(m);
+#endif
+    for (; i < n; ++i) {
+        if (inp[i] > max_val) {
+            max_val = inp[i];
+        }
+    }
+
+    // Pass 2: fused exp(x - max) + sum
+    float sum = 0.0f;
+    i = 0;
+#if defined(__AVX2__) && defined(__FMA__)
+    const __m256 vmax = _mm256_set1_ps(max_val);
+    __m256 s0 = _mm256_setzero_ps();
+    __m256 s1 = _mm256_setzero_ps();
+    for (; i + 16 <= n; i += 16) {
+        __m256 v0 = _mm256_loadu_ps(inp + i);
+        __m256 v1 = _mm256_loadu_ps(inp + i + 8);
+        __m256 y0 = detail::ispc_exp_f32x8(_mm256_sub_ps(v0, vmax));
+        __m256 y1 = detail::ispc_exp_f32x8(_mm256_sub_ps(v1, vmax));
+        _mm256_storeu_ps(out + i, y0);
+        _mm256_storeu_ps(out + i + 8, y1);
+        s0 = _mm256_add_ps(s0, y0);
+        s1 = _mm256_add_ps(s1, y1);
+    }
+    __m256 s = _mm256_add_ps(s0, s1);
+    for (; i + 8 <= n; i += 8) {
+        __m256 v = _mm256_loadu_ps(inp + i);
+        __m256 y = detail::ispc_exp_f32x8(_mm256_sub_ps(v, vmax));
+        _mm256_storeu_ps(out + i, y);
+        s = _mm256_add_ps(s, y);
+    }
+    sum = detail::hsum_f32x8(s);
+#endif
+    for (; i < n; ++i) {
+        float y = detail::ispc_exp_scalar(inp[i] - max_val);
+        out[i] = y;
+        sum += y;
+    }
+
+    // Pass 3: normalize by 1.0 / sum
+    const float inv = 1.0f / sum;
+    i = 0;
+#if defined(__AVX2__) && defined(__FMA__)
+    const __m256 vinv = _mm256_set1_ps(inv);
+    for (; i + 16 <= n; i += 16) {
+        __m256 o0 = _mm256_mul_ps(_mm256_loadu_ps(out + i), vinv);
+        __m256 o1 = _mm256_mul_ps(_mm256_loadu_ps(out + i + 8), vinv);
+        _mm256_storeu_ps(out + i, o0);
+        _mm256_storeu_ps(out + i + 8, o1);
+    }
+    for (; i + 8 <= n; i += 8) {
+        __m256 o = _mm256_mul_ps(_mm256_loadu_ps(out + i), vinv);
+        _mm256_storeu_ps(out + i, o);
+    }
+#endif
+    for (; i < n; ++i) {
+        out[i] *= inv;
     }
 }
 

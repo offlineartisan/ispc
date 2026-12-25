@@ -1,7 +1,7 @@
 #![targets("x86_64-linux")]
 #![total]
 
-//! Verified AVX2+FMA SIMD math kernel (`exp`) for ISPC,
+//! Verified AVX2+FMA SIMD math kernels (`exp`, fused `softmax`) for ISPC,
 //! built directly on `@rattle_dsp_proofs//dsp_core` proved building blocks.
 
 use core::simd::prelude::*;
@@ -102,6 +102,162 @@ pub extern "C" fn ispc_exp_f32(inp: &[f32], out: &mut [f32])
         out[it] = ispc_exp_scalar(inp[it]);
         it += 1;
     }
+}
+
+#[inline(always)]
+fn max_f32(a: f32, b: f32) -> f32 {
+    if b > a { b } else { a }
+}
+
+/// Fused AVX2+FMA Softmax for ISPC (`extern "C"` bridge).
+///
+/// Pass 1: 2x-unrolled `f32x8` max reduction (16 floats/iter) + 8-wide cleanup + scalar tail.
+/// Pass 2: Fused `exp(x - max)` + 2x-unrolled `f32x8` sum accumulation + 8-wide cleanup + scalar tail.
+/// Pass 3: 2x-unrolled `f32x8` normalization by `1.0 / sum` + 8-wide cleanup + scalar tail.
+#[unsafe(no_mangle)]
+pub extern "C" fn ispc_softmax_f32(inp: &[f32], out: &mut [f32])
+    requires { length inp.now ≡ length out.old }
+    ensures { length out.new ≡ length out.old }
+{
+    let n = inp.len();
+    if n == 0 {
+        return;
+    }
+
+    // Pass 1: find max(inp)
+    let mut max_val = inp[0];
+    let mut m0 = f32x8::splat(max_val);
+    let mut m1 = m0;
+    let mut m16: usize = 0;
+    while m16 + 16 <= n {
+        let v0 = f32x8::from_slice(&inp[m16..m16 + 8]);
+        let v1 = f32x8::from_slice(&inp[m16 + 8..m16 + 16]);
+        m0 = m0.simd_max(v0);
+        m1 = m1.simd_max(v1);
+        m16 += 16;
+    }
+    let mut m = m0.simd_max(m1);
+    let mut m8: usize = m16;
+    while m8 + 8 <= n {
+        let v = f32x8::from_slice(&inp[m8..m8 + 8]);
+        m = m.simd_max(v);
+        m8 += 8;
+    }
+    let ma = m.to_array();
+    max_val = max_f32(
+        max_f32(max_f32(ma[0], ma[1]), max_f32(ma[2], ma[3])),
+        max_f32(max_f32(ma[4], ma[5]), max_f32(ma[6], ma[7])),
+    );
+    let mut mt: usize = m8;
+    while mt < n {
+        max_val = max_f32(max_val, inp[mt]);
+        mt += 1;
+    }
+
+    // Pass 2: fused exp(x - max) + sum
+    let vmax = f32x8::splat(max_val);
+    let mut s0 = f32x8::splat(0.0f32);
+    let mut s1 = f32x8::splat(0.0f32);
+    let mut e16: usize = 0;
+    while e16 + 16 <= n {
+        let v0 = f32x8::from_slice(&inp[e16..e16 + 8]);
+        let v1 = f32x8::from_slice(&inp[e16 + 8..e16 + 16]);
+        let y0 = ispc_exp_f32x8(v0 - vmax);
+        let y1 = ispc_exp_f32x8(v1 - vmax);
+        y0.copy_to_slice(&mut out[e16..e16 + 8]);
+        y1.copy_to_slice(&mut out[e16 + 8..e16 + 16]);
+        s0 = s0 + y0;
+        s1 = s1 + y1;
+        e16 += 16;
+    }
+    let mut s = s0 + s1;
+    let mut e8: usize = e16;
+    while e8 + 8 <= n {
+        let v = f32x8::from_slice(&inp[e8..e8 + 8]);
+        let y = ispc_exp_f32x8(v - vmax);
+        y.copy_to_slice(&mut out[e8..e8 + 8]);
+        s = s + y;
+        e8 += 8;
+    }
+    let sa = s.to_array();
+    let mut sum = dsp_core::add32(
+        dsp_core::add32(dsp_core::add32(sa[0], sa[1]), dsp_core::add32(sa[2], sa[3])),
+        dsp_core::add32(dsp_core::add32(sa[4], sa[5]), dsp_core::add32(sa[6], sa[7])),
+    );
+    let mut et: usize = e8;
+    while et < n {
+        let y = ispc_exp_scalar(dsp_core::sub32(inp[et], max_val));
+        out[et] = y;
+        sum = dsp_core::add32(sum, y);
+        et += 1;
+    }
+
+    // Pass 3: normalize by 1.0 / sum
+    let inv = dsp_core::div32(1.0f32, sum);
+    let vinv = f32x8::splat(inv);
+    let mut n16: usize = 0;
+    while n16 + 16 <= n {
+        let o0 = f32x8::from_slice(&out[n16..n16 + 8]) * vinv;
+        let o1 = f32x8::from_slice(&out[n16 + 8..n16 + 16]) * vinv;
+        o0.copy_to_slice(&mut out[n16..n16 + 8]);
+        o1.copy_to_slice(&mut out[n16 + 8..n16 + 16]);
+        n16 += 16;
+    }
+    let mut n8: usize = n16;
+    while n8 + 8 <= n {
+        let o = f32x8::from_slice(&out[n8..n8 + 8]) * vinv;
+        o.copy_to_slice(&mut out[n8..n8 + 8]);
+        n8 += 8;
+    }
+    let mut nt: usize = n8;
+    while nt < n {
+        out[nt] = dsp_core::mul32(out[nt], inv);
+        nt += 1;
+    }
+}
+
+#[test]
+fn test_ispc_softmax_smoke()
+    panics_only_if { ⊤ }
+{
+    // Empty slice early return.
+    let empty_in: [f32; 0] = [];
+    let mut empty_out: [f32; 0] = [];
+    ispc_softmax_f32(&empty_in, &mut empty_out);
+
+    // 20-element input exercising 2x-unrolled 16-wide + scalar tail.
+    let xs: [f32; 20] = [
+        1.0, 2.0, 3.0, 4.0, -1.0, 0.0, 0.5, 1.5,
+        2.5, -2.0, 3.5, 0.25, -0.5, 1.25, 2.25, -0.25,
+        0.75, 1.75, 2.75, 3.75,
+    ];
+    let mut ps = [0.0f32; 20];
+    ispc_softmax_f32(&xs, &mut ps);
+    let s0 = dsp_core::add32(
+        dsp_core::add32(dsp_core::add32(ps[0], ps[1]), dsp_core::add32(ps[2], ps[3])),
+        dsp_core::add32(dsp_core::add32(ps[4], ps[5]), dsp_core::add32(ps[6], ps[7])),
+    );
+    let s1 = dsp_core::add32(
+        dsp_core::add32(dsp_core::add32(ps[8], ps[9]), dsp_core::add32(ps[10], ps[11])),
+        dsp_core::add32(dsp_core::add32(ps[12], ps[13]), dsp_core::add32(ps[14], ps[15])),
+    );
+    let s2 = dsp_core::add32(dsp_core::add32(ps[16], ps[17]), dsp_core::add32(ps[18], ps[19]));
+    let total = dsp_core::add32(dsp_core::add32(s0, s1), s2);
+    assert!(dsp_core::sub32(total, 1.0).abs() < 1e-5);
+    assert!(ps[3] > 0.0);
+    // Max element xs[3] = 4.0 should have the largest probability, and ps[3] / ps[2] ≈ e.
+    assert!(ps[3] > ps[19]);
+    assert!(dsp_core::sub32(dsp_core::div32(ps[3], ps[2]), 2.7182817).abs() < 1e-4);
+
+    // 10-element input exercising 8-wide cleanup + scalar tail.
+    let mut ps10 = [0.0f32; 10];
+    ispc_softmax_f32(&xs[..10], &mut ps10);
+    let t0 = dsp_core::add32(
+        dsp_core::add32(dsp_core::add32(ps10[0], ps10[1]), dsp_core::add32(ps10[2], ps10[3])),
+        dsp_core::add32(dsp_core::add32(ps10[4], ps10[5]), dsp_core::add32(ps10[6], ps10[7])),
+    );
+    let total10 = dsp_core::add32(t0, dsp_core::add32(ps10[8], ps10[9]));
+    assert!(dsp_core::sub32(total10, 1.0).abs() < 1e-5);
 }
 
 #[test]

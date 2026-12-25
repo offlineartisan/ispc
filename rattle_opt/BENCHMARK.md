@@ -1,8 +1,8 @@
-# `rattle_opt` Benchmark (`ispc_exp_f32`)
+# `rattle_opt` Benchmark (`ispc_exp_f32` & Fused `ispc_softmax_f32`)
 
-Benchmarks the verified AVX2+FMA Rattle kernel `ispc_exp_f32` (dynamically loaded from `bazel-bin/libispc_rattle.so`) against a `-O3 -march=native` C++ `std::exp` **scalar reference** loop over `N = 65536` `float` elements spanning `[-80.0, 80.0]`.
+Benchmarks the verified AVX2+FMA Rattle kernels `ispc_exp_f32` and fused `ispc_softmax_f32` (dynamically loaded from `bazel-bin/libispc_rattle.so`) against `-O3 -march=native` C++ `std::exp` / `std::expf` **scalar reference** loops.
 
-> **Baseline Caveat:** `std::exp` / `std::expf` is a **scalar C++ reference**, **not** ISPC's real baseline. ISPC's actual baseline is ISPC's own vectorized varying `exp` (`stdlib/stdlib.ispc:4577`, `--math-lib=default`). The speedups below measure AVX2+FMA throughput against scalar libm, not an apples-to-apples comparison against ISPC-compiled varying `exp`. Both `bench/bench.cpp` and `backport/test_backport.cpp` use `__attribute__((noinline))` wrappers and `volatile` output sinks to prevent dead-code elimination (DCE).
+> **Baseline Caveat:** `std::exp` / `std::expf` is a **scalar C++ reference**, **not** ISPC's real baseline. ISPC's actual baseline is ISPC's own vectorized varying `exp` (`stdlib/stdlib.ispc:4577`, `--math-lib=default`). The speedups below measure AVX2+FMA throughput against scalar libm, not an apples-to-apples comparison against ISPC-compiled varying code. Both `bench/bench.cpp` and `backport/test_backport.cpp` use `__attribute__((noinline))` wrappers and `volatile` output sinks to prevent dead-code elimination (DCE).
 
 ## Environment
 
@@ -78,3 +78,29 @@ g++ -O3 -march=native -std=c++17 backport/test_backport.cpp -o /tmp/test_ispc_ba
 
 - **`NaN` propagation**: `x.simd_ne(x).select(x, res)` in Rattle (`_mm256_blendv_ps(res, x, _mm256_cmp_ps(x, x, _CMP_UNORD_Q))` in C++) preserves `NaN` inputs.
 - **`-90.0f` subnormal flush**: inputs `< -87.3f` are clamped/flushed to `0.0f` rather than producing subnormals (upstream ISPC `--math-lib=default` similarly flushes `k_real <= -127`, i.e. `x <= -88.03f`, to `0.0f`).
+
+## Fused AVX2+FMA Softmax (`ispc_softmax_f32`, Batched `128 × 512`)
+
+Three-pass fused AVX2+FMA Softmax over `128 × 512` (`65536` floats, deterministic attention-like logits spanning `[-8.0, 8.0]`), 50 warmup iterations, 500 timed iterations (median reported):
+
+1. **Pass 1 (max)**: 2x-unrolled `f32x8` `simd_max` (`m0`, `m1`, 16 floats/iter) -> 8-wide cleanup -> horizontal max + scalar tail.
+2. **Pass 2 (fused `exp(x - max)` + sum)**: 2x-unrolled `f32x8` calling `ispc_exp_f32x8(v - vmax)`, storing to `out`, and accumulating into two independent `f32x8` sum accumulators (`s0`, `s1`) -> 8-wide cleanup -> horizontal sum + scalar tail.
+3. **Pass 3 (normalize)**: `inv = 1.0f / sum` (`dsp_core::div32` in Rattle), 2x-unrolled `f32x8` multiply `out[i] * vinv` -> 8-wide cleanup -> scalar tail.
+
+> **Baseline Caveat:** The reference is a `__restrict__` C++ `std::expf` 3-pass **scalar reference** softmax compiled with `-O3 -march=native`. Rattle formal proofs cover only `rattle_opt/src/lib.rt`, not the C++ backport in `backport/ispc_exp_backport.hpp`.
+
+### Accuracy (vs scalar C++ `std::expf` softmax reference, `128 × 512`)
+
+| Implementation | Max Probability Error | Max `\|sum(p) - 1.0\|` |
+| --- | ---: | ---: |
+| Rattle `ispc_softmax_f32` (AVX2+FMA fused) | `4.842877e-08` | `1.741756e-07` |
+| C++ AVX2+FMA fused softmax backport | `4.470348e-08` | `1.705316e-07` |
+
+### End-to-End Throughput & Speedup (`128 × 512` batched Softmax)
+
+| Implementation | Median (ns/elem) | Throughput (M elem/s) | Speedup (vs scalar ref) |
+| --- | ---: | ---: | ---: |
+| C++ `std::expf` scalar softmax ref (`bench/bench.cpp`) | 2.781 | 359.59 | 1.00x |
+| Rattle `ispc_softmax_f32` (AVX2+FMA fused) | 0.562 | 1778.50 | **4.95x** |
+| C++ `std::expf` scalar softmax ref (`backport/test_backport.cpp`) | 2.796 | 357.62 | 1.00x |
+| C++ AVX2+FMA fused softmax backport | 0.396 | 2525.57 | **7.06x** |

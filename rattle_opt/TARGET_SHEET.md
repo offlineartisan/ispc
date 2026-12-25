@@ -1,10 +1,10 @@
-# Target Sheet: ISPC Varying `exp(float)` (`ispc_exp_f32`)
+# Target Sheet: ISPC Varying `exp(float)` (`ispc_exp_f32`) & Fused Softmax (`ispc_softmax_f32`)
 
-## 1. Target Function
+## 1. Target Functions
 
-- **Upstream source**: `stdlib/stdlib.ispc:4577` — varying `float exp(float x_full)` under `--math-lib=default` (`__math_lib == __math_lib_ispc`).
-- **Rattle kernel**: `rattle_opt/src/lib.rt` (`ispc_exp_f32`, `ispc_exp_f32x8`, `ispc_exp_scalar`).
-- **C++ backport**: `rattle_opt/backport/ispc_exp_backport.hpp` (`ispc_backport::ispc_exp_f32`, 2x-unrolled AVX2+FMA).
+- **Upstream source (`exp`)**: `stdlib/stdlib.ispc:4577` — varying `float exp(float x_full)` under `--math-lib=default` (`__math_lib == __math_lib_ispc`).
+- **Rattle kernels**: `rattle_opt/src/lib.rt` (`ispc_exp_f32`, `ispc_exp_f32x8`, `ispc_exp_scalar`, `ispc_softmax_f32`).
+- **C++ backport**: `rattle_opt/backport/ispc_exp_backport.hpp` (`ispc_backport::ispc_exp_f32`, `ispc_backport::ispc_softmax_f32`, 2x-unrolled AVX2+FMA).
 
 ## 2. Numerical Contract
 
@@ -42,6 +42,14 @@ The current benchmarks in `rattle_opt/BENCHMARK.md` (`bench/bench.cpp` and `back
 
 `rattle_opt/src/lib.rt` is built directly on verified building blocks from `@rattle_dsp_proofs//dsp_core`:
 
-- **Scalar path (`ispc_exp_scalar`)**: `dsp_core::mul32`, `dsp_core::cw_reduce_fma32`, `dsp_core::exp_horner5_fma32`, `dsp_core::pow2i_f32`.
-- **AVX2+FMA 8-wide path (`ispc_exp_f32x8`)**: `dsp_core::f32x8_to_i32x8`, `dsp_core::cw_reduce_fma_f32x8`, `dsp_core::exp_horner5_fma_f32x8`, `dsp_core::pow2i_f32x8`.
-- Formal Rattle proofs cover `rattle_opt/src/lib.rt` and its `dsp_core` dependencies; they do **not** cover the C++ backport in `rattle_opt/backport/ispc_exp_backport.hpp`.
+- **Scalar path (`ispc_exp_scalar`, `ispc_softmax_f32` tails & normalization)**: `dsp_core::add32`, `dsp_core::sub32`, `dsp_core::mul32`, `dsp_core::div32`, `dsp_core::cw_reduce_fma32`, `dsp_core::exp_horner5_fma32`, `dsp_core::pow2i_f32`.
+- **AVX2+FMA 8-wide path (`ispc_exp_f32x8`, `ispc_softmax_f32` 2x-unrolled loops)**: `dsp_core::f32x8_to_i32x8`, `dsp_core::cw_reduce_fma_f32x8`, `dsp_core::exp_horner5_fma_f32x8`, `dsp_core::pow2i_f32x8`.
+- Formal Rattle proofs (0 axioms) cover `rattle_opt/src/lib.rt` (both `ispc_exp_f32` and `ispc_softmax_f32`) and its `dsp_core` dependencies; they do **not** cover the C++ backport in `rattle_opt/backport/ispc_exp_backport.hpp`.
+
+## 6. Fused Softmax Contract (`ispc_softmax_f32`)
+
+- **Signature**: `extern "C" fn ispc_softmax_f32(inp: &[f32], out: &mut [f32])` with `requires { length inp.now ≡ length out.old }` and `ensures { length out.new ≡ length out.old }`, handling `n == 0` via early return.
+- **Structure**: Pass 1 (2x-unrolled `f32x8` max reduction) -> Pass 2 (fused `ispc_exp_f32x8(v - vmax)` + 2x-unrolled `f32x8` sum accumulation) -> Pass 3 (`inv = dsp_core::div32(1.0, sum)` + 2x-unrolled `f32x8` normalization).
+- **Batched `128 × 512` Transformer Softmax accuracy & throughput (vs scalar C++ `std::expf` softmax reference)**:
+  - Rattle `ispc_softmax_f32`: `4.95x` speedup (`0.562 ns/elem`), max probability error `4.84e-08`, max `|sum(p) - 1.0| = 1.74e-07`.
+  - C++ AVX2+FMA backport: `7.06x` speedup (`0.396 ns/elem`), max probability error `4.47e-08`, max `|sum(p) - 1.0| = 1.71e-07`.
