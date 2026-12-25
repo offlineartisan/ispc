@@ -69,7 +69,8 @@ pub fn ispc_exp_f32x8(x: f32x8) -> f32x8 {
     let under = x.simd_lt(lo);
     let over = x.simd_gt(hi);
     let y0 = under.select(f32x8::splat(0.0f32), y);
-    over.select(f32x8::splat(f32::INFINITY), y0)
+    let res = over.select(f32x8::splat(f32::INFINITY), y0);
+    x.simd_ne(x).select(x, res)
 }
 
 /// Slice-level AVX2+FMA `exp` for ISPC (`extern "C"` bridge).

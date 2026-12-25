@@ -107,12 +107,13 @@ inline __m256 ispc_exp_f32x8(__m256 x) noexcept {
     __m256i e2 = _mm256_sub_epi32(qi, e1);
     __m256 y = _mm256_mul_ps(_mm256_mul_ps(p, pow2i_f32x8(e1)), pow2i_f32x8(e2));
 
-    // Underflow / overflow handling.
+    // Underflow / overflow / NaN handling.
     __m256 under = _mm256_cmp_ps(x, lo, _CMP_LT_OQ);
     __m256 over = _mm256_cmp_ps(x, hi, _CMP_GT_OQ);
     __m256 y0 = _mm256_blendv_ps(y, _mm256_setzero_ps(), under);
-    return _mm256_blendv_ps(
+    __m256 res = _mm256_blendv_ps(
         y0, _mm256_set1_ps(std::numeric_limits<float>::infinity()), over);
+    return _mm256_blendv_ps(res, x, _mm256_cmp_ps(x, x, _CMP_UNORD_Q));
 }
 
 #endif  // defined(__AVX2__) && defined(__FMA__)

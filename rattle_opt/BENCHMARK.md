@@ -31,8 +31,8 @@ g++ -O3 -march=native -std=c++17 bench/bench.cpp -ldl -o /tmp/bench_ispc
 
 | Implementation | Median (ns/elem) | Throughput (M elem/s) | Speedup (vs scalar ref) |
 | --- | ---: | ---: | ---: |
-| C++ `std::exp` scalar reference (`-O3 -march=native`) | 2.116 | 472.57 | 1.00x |
-| Rattle `ispc_exp_f32` (AVX2+FMA) | 0.320 | 3123.74 | **6.61x** |
+| C++ `std::exp` scalar reference (`-O3 -march=native`) | 2.363 | 423.19 | 1.00x |
+| Rattle `ispc_exp_f32` (AVX2+FMA) | 0.374 | 2673.19 | **6.32x** |
 
 ## C++ AVX2+FMA Backport
 
@@ -61,8 +61,8 @@ g++ -O3 -march=native -std=c++17 backport/test_backport.cpp -o /tmp/test_ispc_ba
 
 | Implementation | Median (ns/elem) | Throughput (M elem/s) | Speedup (vs scalar ref) |
 | --- | ---: | ---: | ---: |
-| C++ `std::expf` scalar reference (`-O3 -march=native`) | 2.133 | 468.91 | 1.00x |
-| C++ AVX2+FMA backport (2x unrolled) | 0.274 | 3648.19 | **7.78x** |
+| C++ `std::expf` scalar reference (`-O3 -march=native`) | 2.191 | 456.47 | 1.00x |
+| C++ AVX2+FMA backport (2x unrolled) | 0.305 | 3274.02 | **7.17x** |
 
 ### Edge-Case Audit (`backport/test_backport.cpp`, AVX2+FMA path vs `std::expf`)
 
@@ -72,9 +72,9 @@ g++ -O3 -march=native -std=c++17 backport/test_backport.cpp -o /tmp/test_ispc_ba
 | `-0.0f` | `1.0000000e+00` | `1.0000000e+00` | `0` | `0.0000e+00` | PASS |
 | `+Inf` | `inf` | `inf` | `0` | `0.0000e+00` | PASS |
 | `-Inf` | `0.0000000e+00` | `0.0000000e+00` | `0` | `0.0000e+00` | PASS |
-| `NaN` | `nan` | `1.2192433e-38` | `4294967295` | `nan` | **FAIL** |
+| `NaN` | `nan` | `nan` | `0` | `0.0000e+00` | PASS |
 | `-90.0f` | `8.1940087e-40` | `0.0000000e+00` | `584744` | `1.0000e+00` | **FAIL** |
 | `-104.0f` | `0.0000000e+00` | `0.0000000e+00` | `0` | `0.0000e+00` | PASS |
 
-- **`NaN` failure**: `_mm256_max_ps(x, lo)` returns `lo = -87.3f` when `x` is `NaN`, and ordered comparisons (`_CMP_LT_OQ` / `_CMP_GT_OQ`) evaluate false, so `NaN` produces `exp(-87.3f)` instead of `NaN`.
+- **`NaN` propagation**: `x.simd_ne(x).select(x, res)` in Rattle (`_mm256_blendv_ps(res, x, _mm256_cmp_ps(x, x, _CMP_UNORD_Q))` in C++) preserves `NaN` inputs.
 - **`-90.0f` subnormal flush**: inputs `< -87.3f` are clamped/flushed to `0.0f` rather than producing subnormals (upstream ISPC `--math-lib=default` similarly flushes `k_real <= -127`, i.e. `x <= -88.03f`, to `0.0f`).

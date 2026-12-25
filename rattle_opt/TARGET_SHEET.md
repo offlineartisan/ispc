@@ -26,7 +26,7 @@ Audited via `rattle_opt/backport/test_backport.cpp` (AVX2+FMA path vs `std::expf
 | `-0.0f` | `1.0` | `1.0` | `0` / `0` | PASS | Exact |
 | `+Inf` | `+Inf` | `+Inf` | `0` / `0` | PASS | `x > 88.7f` selects `+Inf` |
 | `-Inf` | `0.0` | `0.0` | `0` / `0` | PASS | `x < -87.3f` selects `0.0` |
-| `NaN` | `NaN` | `1.2192433e-38` (`exp(-87.3f)`) | FAIL | FAIL | x86 `_mm256_max_ps(NaN, lo)` returns `lo`; ordered `_CMP_LT_OQ`/`_CMP_GT_OQ` are false for `NaN` |
+| `NaN` | `NaN` | `NaN` | `0` / `0` | PASS | `x.simd_ne(x).select(x, res)` (`_CMP_UNORD_Q` blend in C++) propagates `NaN` |
 | `-90.0f` | `8.1940087e-40` (subnormal) | `0.0` | `584744` ULP / `1.0` | FAIL | Flushed to zero below `-87.3f` (upstream ISPC also flushes `k_real <= -127`, i.e. `x <= -88.03f`, to `0.0`) |
 | `-104.0f` | `0.0` | `0.0` | `0` / `0` | PASS | Both underflow to `0.0` |
 
@@ -36,7 +36,7 @@ The current benchmarks in `rattle_opt/BENCHMARK.md` (`bench/bench.cpp` and `back
 
 - **This is a scalar reference, NOT ISPC's real baseline.**
 - ISPC's actual baseline is ISPC's own vectorized varying `exp` (`stdlib/stdlib.ispc:4577`, `--math-lib=default`).
-- Speedups over scalar `std::expf` (`6.61x` Rattle, `7.78x–8.45x` C++ backport) primarily reflect SIMD vectorization + FMA + 2x unrolling over scalar libm, not a direct apples-to-apples speedup over ISPC's compiled varying `exp`.
+- Speedups over scalar `std::expf` (`6.32x` Rattle, `7.17x` C++ backport) primarily reflect SIMD vectorization + FMA + 2x unrolling over scalar libm, not a direct apples-to-apples speedup over ISPC's compiled varying `exp`.
 
 ## 5. `dsp_core` Reuse
 
