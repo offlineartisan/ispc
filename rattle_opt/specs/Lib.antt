@@ -1,0 +1,4 @@
+-- Specs for ISPC math kernels, reusing dsp_core's proved building blocks.
+
+pub from Rattle.dsp_core.specs.Lanes use clane_f32, lane_f32
+pub from Rattle.dsp_core.specs.Exp use cw_reduce_fma32, exp_horner5_fma32

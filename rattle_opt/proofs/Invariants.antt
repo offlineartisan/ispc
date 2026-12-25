@@ -1,0 +1,39 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌-◌, ◌≤◌
+from Rattle.ispc_math_opt.crate.given use ispc_exp_f32-given, ispc_softmax_f32-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub ispc_exp_f32 {𝓁} : ispc_exp_f32-given {𝓁, _}
+ispc_exp_f32 = record {
+  loop-i16 = λ now. (now.i16 ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i16-measure = λ now. now.n - now.i16;
+  loop-i8 = λ now. (now.i8 ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i8-measure = λ now. now.n - now.i8;
+  loop-it = λ now. (now.it ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-it-measure = λ now. now.n - now.it;
+}
+
+abbrev pub ispc_softmax_f32 {𝓁} : ispc_softmax_f32-given {𝓁, _}
+ispc_softmax_f32 = record {
+  loop-m16 = λ now. (now.m16 ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-m16-measure = λ now. now.n - now.m16;
+  loop-m8 = λ now. (now.m8 ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-m8-measure = λ now. now.n - now.m8;
+  loop-mt = λ now. (now.mt ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-mt-measure = λ now. now.n - now.mt;
+  loop-e16 = λ now. (now.e16 ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-e16-measure = λ now. now.n - now.e16;
+  loop-e8 = λ now. (now.e8 ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-e8-measure = λ now. now.n - now.e8;
+  loop-et = λ now. (now.et ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-et-measure = λ now. now.n - now.et;
+  loop-n16 = λ now. (now.n16 ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-n16-measure = λ now. now.n - now.n16;
+  loop-n8 = λ now. (now.n8 ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-n8-measure = λ now. now.n - now.n8;
+  loop-nt = λ now. (now.nt ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-nt-measure = λ now. now.n - now.nt;
+}
