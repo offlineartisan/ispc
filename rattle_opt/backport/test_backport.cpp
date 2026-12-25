@@ -120,5 +120,57 @@ int main() {
                 bp_med, 1000.0 / bp_med);
     std::printf("  Speedup:                             %.2fx\n", speedup);
 
+    // Edge-case audit: ±0.0, ±Inf, NaN, and subnormal/underflow inputs (-90.0f, -104.0f).
+    // Padded to 16 elements so the 2x-unrolled AVX2+FMA path is exercised.
+    struct EdgeCase {
+        const char* name;
+        float x;
+    };
+    const EdgeCase cases[] = {
+        {"+0.0f",   0.0f},
+        {"-0.0f",  -0.0f},
+        {"+Inf",    std::numeric_limits<float>::infinity()},
+        {"-Inf",   -std::numeric_limits<float>::infinity()},
+        {"NaN",     std::numeric_limits<float>::quiet_NaN()},
+        {"-90.0f", -90.0f},
+        {"-104.0f",-104.0f},
+    };
+    constexpr size_t kNumCases = sizeof(cases) / sizeof(cases[0]);
+    std::vector<float> edge_in(16, 0.0f);
+    std::vector<float> edge_ref(16, 0.0f);
+    std::vector<float> edge_bp(16, 0.0f);
+    for (size_t i = 0; i < kNumCases; ++i) {
+        edge_in[i] = cases[i].x;
+    }
+    scalar_exp_f32(edge_in.data(), edge_ref.data(), edge_in.size());
+    backport_exp_f32(edge_in.data(), edge_bp.data(), edge_in.size());
+
+    std::printf("\nEdge-case audit (AVX2+FMA path vs std::expf):\n");
+    std::printf("  %-8s | %-14s | %-14s | %-10s | %-12s | %s\n",
+                "Input", "std::expf", "backport", "ULP", "rel_err", "Status");
+    for (size_t i = 0; i < kNumCases; ++i) {
+        float ref = edge_ref[i];
+        float got = edge_bp[i];
+        bool pass = false;
+        uint32_t ulp = 0;
+        double rel_err = 0.0;
+        if (std::isnan(ref)) {
+            pass = std::isnan(got);
+            ulp = pass ? 0 : UINT32_MAX;
+            rel_err = pass ? 0.0 : std::numeric_limits<double>::quiet_NaN();
+        } else if (std::isinf(ref)) {
+            pass = std::isinf(got) && (std::signbit(ref) == std::signbit(got));
+            ulp = pass ? 0 : UINT32_MAX;
+            rel_err = pass ? 0.0 : std::numeric_limits<double>::infinity();
+        } else {
+            ulp = ulp_distance(ref, got);
+            double abs_err = std::abs(static_cast<double>(got) - static_cast<double>(ref));
+            rel_err = (ref != 0.0f) ? (abs_err / std::abs(static_cast<double>(ref))) : abs_err;
+            pass = (ulp <= 2);
+        }
+        std::printf("  %-8s | %-14.7e | %-14.7e | %-10u | %-12.4e | %s\n",
+                    cases[i].name, ref, got, ulp, rel_err, pass ? "PASS" : "FAIL");
+    }
+
     return (max_ulp <= 2) ? 0 : 1;
 }
